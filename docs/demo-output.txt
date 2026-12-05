@@ -1,0 +1,16 @@
+=== scraper-toolkit Offline Demo (100% Fictional Data) ===
+[1] robots.txt check: blocked /private/secret as expected (Disallowed)
+[2] retry on HTTP 503: succeeded on attempt 2 -> 'recovered-after-retry'
+[3] next-link pagination: collected 3 fictional tenders across 2 pages (cache_hit=True)
+    - DEMO-115-001 | 星海市政府資訊局（虛構） | 市民服務入口網站雲端維運案 | 公告日=2026-04-01 | 預算=3,200,000
+    - DEMO-115-002 | 青林縣立圖書館（虛構） | 電子書借閱系統擴充與資安健檢 | 公告日=2026-04-02 | 預算=1,450,000
+    - DEMO-115-003 | 海灣港務處（虛構） | 港區環境感測器資料整合平台 | 公告日=2026-04-03 | 預算=5,800,000
+[4] CSV incremental export: run1 added=3, run2 added=1, skipped_duplicates=1, total=4
+[5] Excel (.xlsx) export: total=4 rows (run1=3, run2=+1, skipped=1; frozen header A2, auto column width, yyyy-mm-dd dates)
+[6] MOPS Open Data CSV parser: parsed 2 fictional companies
+    - 9901 北風光電（虛構） (2025 Q4): 營收=12,540,000, 淨利=1,640,000, EPS=4.85
+    - 9902 南島精密（虛構） (2025 Q4): 營收=8,760,000, 淨利=952,000, EPS=2.9
+[7] MOPS iXBRL XML parser: extracted 2 scaled facts
+    - 9901 | tifrs-bsci-ci:OperatingRevenue | period_end=2025-12-31 | value=12,540,000,000 TWD
+    - 9901 | tifrs-bsci-ci:ProfitLoss | period_end=2025-12-31 | value=1,640,000,000 TWD
+=== Demo complete (0 external network requests made) ===

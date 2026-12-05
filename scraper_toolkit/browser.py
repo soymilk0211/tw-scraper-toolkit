@@ -1,0 +1,99 @@
+"""Optional Playwright dynamic page fetcher.
+
+Playwright is NOT required for core functionality. It is imported lazily only
+when DynamicFetcher is used.
+"""
+from __future__ import annotations
+
+import importlib.util
+from typing import Any, Optional
+
+from scraper_toolkit.http_client import Disallowed, PoliteClient
+
+
+class PlaywrightUnavailableError(RuntimeError):
+    """Raised when Playwright is requested but not installed."""
+
+
+def is_playwright_available() -> bool:
+    """Return True if the `playwright` package is importable."""
+    return importlib.util.find_spec("playwright") is not None
+
+
+class DynamicFetcher:
+    """Render JavaScript-heavy pages with Playwright (optional dependency)."""
+
+    def __init__(
+        self,
+        user_agent: str = "ScraperToolkit/0.1 (+https://github.com/soymilk0211/scraper-toolkit)",
+        headless: bool = True,
+        respect_robots: bool = True,
+        robots_client: Optional[PoliteClient] = None,
+        timeout_ms: int = 30_000,
+    ):
+        self.user_agent = user_agent
+        self.headless = headless
+        self.respect_robots = respect_robots
+        self.robots_client = robots_client
+        self.timeout_ms = timeout_ms
+        self._playwright: Any = None
+        self._browser: Any = None
+
+    def _load_sync_playwright(self) -> Any:
+        try:
+            from playwright.sync_api import sync_playwright
+            return sync_playwright
+        except ImportError as exc:
+            raise PlaywrightUnavailableError(
+                "Playwright is not installed. Install it with: "
+                "pip install playwright && playwright install chromium"
+            ) from exc
+
+    def start(self) -> "DynamicFetcher":
+        if self._browser is not None:
+            return self
+        sync_playwright = self._load_sync_playwright()
+        self._playwright = sync_playwright().start()
+        self._browser = self._playwright.chromium.launch(headless=self.headless)
+        return self
+
+    def close(self) -> None:
+        if self._browser is not None:
+            self._browser.close()
+            self._browser = None
+        if self._playwright is not None:
+            self._playwright.stop()
+            self._playwright = None
+
+    def fetch_html(
+        self,
+        url: str,
+        *,
+        wait_for_selector: Optional[str] = None,
+        wait_until: str = "networkidle",
+        timeout_ms: Optional[int] = None,
+    ) -> str:
+        """Load URL in headless Chromium and return rendered HTML."""
+        if self.respect_robots and self.robots_client is not None:
+            if not self.robots_client.allowed(url):
+                raise Disallowed(url)
+
+        if self._browser is None:
+            self.start()
+
+        timeout = timeout_ms if timeout_ms is not None else self.timeout_ms
+        context = self._browser.new_context(user_agent=self.user_agent)
+        try:
+            page = context.new_page()
+            page.goto(url, wait_until=wait_until, timeout=timeout)
+            if wait_for_selector:
+                page.wait_for_selector(wait_for_selector, timeout=timeout)
+            return str(page.content())
+        finally:
+            context.close()
+
+    def __enter__(self) -> "DynamicFetcher":
+        return self.start()
+
+    def __exit__(self, *args: Any) -> None:
+        self.close()

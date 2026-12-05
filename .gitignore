@@ -1,0 +1,13 @@
+.venv/
+.env
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.cache/
+out/
+*.db
+*.sqlite
+*.sqlite3
+*.xlsx
+!fixtures/*.xlsx
+TEST_RESULT.md

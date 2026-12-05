@@ -1,0 +1,31 @@
+{
+  "total_records": 2,
+  "records": [
+    {
+      "unit_id": "3.95.1",
+      "unit_name": "星海市政府資訊局（虛構）",
+      "job_number": "SH-115-001",
+      "date": "1150401",
+      "deadline_date": "115/04/20",
+      "brief": {
+        "title": "市民服務入口網站雲端維運案",
+        "type": "公開招標",
+        "budget": "3,200,000"
+      },
+      "url": "https://example.invalid/tenders/SH-115-001"
+    },
+    {
+      "unit_id": "3.95.2",
+      "unit_name": "海灣港務處（虛構）",
+      "job_number": "HB-115-088",
+      "date": "1150403",
+      "deadline_date": "115/04/25",
+      "brief": {
+        "title": "港區環境感測器資料整合平台",
+        "type": "公開招標",
+        "budget": "5,800,000"
+      },
+      "url": "https://example.invalid/tenders/HB-115-088"
+    }
+  ]
+}

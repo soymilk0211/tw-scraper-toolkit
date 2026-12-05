@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"
+      xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"
+      xmlns:xbrli="http://www.xbrl.org/2003/instance">
+  <head>
+    <title>虛構公司 114 年度 iXBRL 財務報告樣本</title>
+  </head>
+  <body>
+    <ix:header>
+      <ix:resources>
+        <xbrli:context id="From20250101To20251231">
+          <xbrli:entity>
+            <xbrli:identifier scheme="http://www.twse.com.tw">9901</xbrli:identifier>
+          </xbrli:entity>
+          <xbrli:period>
+            <xbrli:startDate>2025-01-01</xbrli:startDate>
+            <xbrli:endDate>2025-12-31</xbrli:endDate>
+          </xbrli:period>
+        </xbrli:context>
+        <xbrli:context id="AsOf20251231">
+          <xbrli:entity>
+            <xbrli:identifier scheme="http://www.twse.com.tw">9901</xbrli:identifier>
+          </xbrli:entity>
+          <xbrli:period>
+            <xbrli:instant>2025-12-31</xbrli:instant>
+          </xbrli:period>
+        </xbrli:context>
+      </ix:resources>
+    </ix:header>
+    <table>
+      <tr>
+        <td>營業收入</td>
+        <td><ix:nonFraction name="tifrs-bsci-ci:OperatingRevenue" contextRef="From20250101To20251231" unitRef="TWD" scale="3">12,540,000</ix:nonFraction></td>
+      </tr>
+      <tr>
+        <td>營業費用</td>
+        <td><ix:nonFraction name="tifrs-bsci-ci:OperatingExpenses" contextRef="From20250101To20251231" unitRef="TWD" scale="3" sign="-">2,140,000</ix:nonFraction></td>
+      </tr>
+      <tr>
+        <td>資產總計</td>
+        <td><ix:nonFraction name="tifrs-bsci-bs:Assets" contextRef="AsOf20251231" unitRef="TWD" scale="3">28,900,000</ix:nonFraction></td>
+      </tr>
+    </table>
+  </body>
+</html>
