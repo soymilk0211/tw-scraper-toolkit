@@ -39,7 +39,7 @@ def test_dynamic_fetcher_with_mocked_playwright(monkeypatch):
         html = f.fetch_html("https://example.invalid/spa", wait_for_selector="#app")
 
     assert "Rendered" in html
-    fake_browser.new_context.assert_called_once_with(user_agent="MockPW/1.0")
+    fake_browser.new_context.assert_called_once_with(user_agent="MockPW/1.0", service_workers="block")
     fake_page.wait_for_selector.assert_called_once_with("#app", timeout=30_000)
     fake_browser.close.assert_called_once()
     fake_pw_instance.stop.assert_called_once()

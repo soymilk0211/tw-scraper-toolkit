@@ -214,7 +214,7 @@ gcloud scheduler jobs create http scraper-daily \
 
 - **測試範圍**：所有自動化測試（`tests/`）皆由本專案自行撰寫，使用本機 `http.server` 模擬站、虛構 HTML/JSON/CSV/iXBRL 樣本與 mocked `gspread` 驗證，未對任何真實外部網站或真實 Google Sheets 帳號進行整合測試。
 - **Playwright**：列為選配依賴，未納入預設 `requirements.txt`；動態抓取測試使用 mock 驗證，實體瀏覽器測試在未安裝 Playwright 時自動略過。
-- **SSRF 防護限制**：`PoliteClient._guard` 在連線前解析 DNS 檢查是否為公開 IP，但與實際連線之間仍存在 DNS rebinding 空窗；高敏感雲端環境請搭配出口 Proxy 或 VPC 防火牆。
+- **SSRF 防護限制**：直連時除連線前檢查外，連線建立後也會驗證實際對端 IP（擋 DNS rebinding）；但若透過 HTTP proxy（`HTTP_PROXY` 等環境變數）連線，對端是 proxy，此檢查不適用，請在 proxy／防火牆端限制出口。
 - **驗證等級**：上述功能皆為「本機單元／mock 測試通過」；對真實站台欄位相容性、真實 Google Sheets、真實瀏覽器導向安全，皆**未驗證**。
 - **瀏覽器動態抓取（Playwright）**：導覽前及每個請求（含轉址、子資源）都會套用與 `PoliteClient` 相同的公開 IP 檢查，但僅以 mock 測試，未用真實 Chromium 驗證；同樣有 DNS rebinding 空窗。
 - **並行執行**：快取寫入為原子置換；但 CSV／Excel／Google Sheets 的增量更新是「讀取→比對→寫入」，**同一輸出同時跑兩個工作可能遺失或重複資料**。排程請避免重疊（cron 可用 `flock`），本工具未內建跨程序鎖。
@@ -223,6 +223,19 @@ gcloud scheduler jobs create http scraper-daily \
 - **成本**：本機執行與 CSV/Excel 輸出完全免費；若部署於 GCP Cloud Run Jobs + Cloud Scheduler，費用未查證，請依 GCP 官方最新價格與免費額度自行評估。
 
 ---
+
+## 安全性
+
+已實作並有自動化測試（`tests/test_security_*.py`，全部在本機以假伺服器執行）：
+
+- **SSRF**：只允許 http/https；DNS 解析結果與實際連線的對端 IP 都必須是公開位址（含 IPv6 內嵌 IPv4、NAT64、6to4）；每次轉址重新檢查；`--allow-private` 才會關閉。
+- **轉址與機密**：跨 origin 轉址不轉送 `Authorization`／`Cookie` 等自訂標頭；帶自訂標頭的請求不讀寫快取；錯誤訊息與日誌會遮蔽 URL 的帳密與查詢字串（`?token=…` 會顯示為 `?…`）。
+- **資源上限**：回應大小上限（含 gzip 解壓後）、單次回應總時限（`total_timeout`，預設 60 秒，防慢速滴灌）、`Crawl-delay` 最多採用 60 秒、HTML 解析上限 2MB。
+- **robots.txt**：路徑正規化後再比對（`/a/../admin`、`//admin` 不能繞過）；取得失敗時保守禁止；`DynamicFetcher` 預設遵守 robots（未提供 client 時自動建立）。
+- **匯出**：CSV／Excel 中以 `= + - @` 等開頭的文字不會被當成公式（CSV 加前綴 `'`，Excel 存成文字；表頭同樣處理，增量回讀不會疊加前綴）；Google Sheets 使用 `RAW` 寫入。
+- **輸入格式**：JSON 型別不符時以友善錯誤結束（不噴 traceback）；XML 外部實體與實體膨脹會被拒絕。
+
+**沒做／沒測**：沒有第三方滲透測試；未對任何真實網站、真實 Google Sheets 或真實 Chromium 測試（`DynamicFetcher` 僅以假物件驗證邏輯，Playwright 對 Service Worker 與導覽請求的實際行為上線前請對照官方文件）；經 HTTP proxy 時的對端檢查不適用；增量更新沒有跨程序鎖；本機快取目錄與輸出路徑視為可信（由使用者控制）。回報弱點請開 GitHub issue（勿附真實金鑰）。
 
 ## 常見問題與疑難排解
 
@@ -295,8 +308,13 @@ All tests run offline against a local `http.server` mock site, local fictional f
 - All tests in `tests/` are self-written unit/integration tests using a local mock HTTP server, fictional fixtures, and mocks; no live requests were made against `web.pcc.gov.tw`, `mops.twse.com.tw`, `openapi.twse.com.tw`, or a real Google Sheets account.
 - Live `robots.txt` policies, current HTML table markup on `web.pcc.gov.tw`, and exact column names / rate limits on `openapi.twse.com.tw` are **unverified against live endpoints — verify before production use**.
 - Incremental exports are read-modify-write with no cross-process lock: do not run two jobs against the same output concurrently. Browser fetching is mock-tested only.
-- `PoliteClient._guard` checks DNS resolution before connecting but does not eliminate DNS rebinding windows; use an egress proxy or VPC firewall in high-security deployments.
+- `PoliteClient` checks DNS before connecting and verifies the actual peer IP after connecting (direct connections only; not applicable behind an HTTP proxy). Use an egress proxy or VPC firewall in high-security deployments.
 
 ### License
 
 MIT License — Copyright (c) 2026 soymilk0211. See [LICENSE](LICENSE).
+
+### Security
+
+Covered by `tests/test_security_*.py` (local fake servers only): SSRF guard that also verifies the actual peer IP at connect time (DNS rebinding) and IPv6-embedded IPv4; custom headers dropped on cross-origin redirects and never cached; URL secrets redacted from errors/logs; response size, total-time, Crawl-delay and HTML-size limits; robots.txt checked on normalized paths; CSV/Excel formula-injection neutralization; friendly errors on malformed JSON. Not done: no third-party penetration test, no real sites/Sheets/Chromium tested, peer-IP check does not apply behind an HTTP proxy, no cross-process locking.
+

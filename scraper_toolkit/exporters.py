@@ -17,6 +17,8 @@ from typing import Any, Iterable, Optional, Sequence
 from scraper_toolkit.dedup import deduplicate_rows, filter_new_rows, make_key
 
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_FORMULA_START = "=+-@\t\r"
+_PLAIN_NUMBER_RE = re.compile(r"^[+-]?\d+(\.\d+)?$")
 
 
 @dataclass
@@ -76,15 +78,29 @@ def _serialize_cell(value: Any) -> str:
     return str(value)
 
 
+def _csv_safe(text: str) -> str:
+    """CSV 公式注入防護：以 = + - @ Tab CR 開頭的文字前綴 '，Excel 開啟時視為純文字（純數字如 -5 不動）。"""
+    if text[:1] in _FORMULA_START and text and not _PLAIN_NUMBER_RE.match(text):
+        return "'" + text
+    return text
+
+
+def _csv_unsafe(text: Any) -> Any:
+    """增量讀回舊 CSV 時還原 _csv_safe 加上的前綴，避免去重比對失準、前綴疊加。"""
+    if isinstance(text, str) and text[:1] == "'" and text[1:2] and text[1:2] in _FORMULA_START:
+        return text[1:]
+    return text
+
+
 def to_csv_bytes(rows: Sequence[dict[str, Any]], fieldnames: Optional[Sequence[str]] = None) -> bytes:
     """Serialize rows to UTF-8 with BOM CSV bytes (opens cleanly in Excel)."""
     fields = list(fieldnames) if fieldnames else _collect_fields(rows)
     buf = io.StringIO()
     if fields:
-        writer = csv.DictWriter(buf, fieldnames=fields, extrasaction="ignore")
-        writer.writeheader()
+        writer = csv.writer(buf)
+        writer.writerow([_csv_safe(f) for f in fields])
         for r in rows:
-            writer.writerow({f: _serialize_cell(r.get(f, "")) for f in fields})
+            writer.writerow([_csv_safe(_serialize_cell(r.get(f, ""))) for f in fields])
     return buf.getvalue().encode("utf-8-sig")
 
 
@@ -105,8 +121,8 @@ def export_csv(
     if incremental and out_path.exists():
         with out_path.open("r", encoding="utf-8-sig", newline="") as f:
             reader = csv.DictReader(f)
-            existing_fields = list(reader.fieldnames or [])
-            existing = list(reader)
+            existing_fields = [_csv_unsafe(f) for f in (reader.fieldnames or [])]
+            existing = [{_csv_unsafe(k): _csv_unsafe(v) for k, v in row.items()} for row in reader]
 
     if key_fields:
         if incremental:
@@ -219,6 +235,7 @@ def export_excel(
         ws.append(fields)
         for col_idx in range(1, len(fields) + 1):
             cell = ws.cell(row=1, column=col_idx)
+            cell.data_type = "s"
             cell.font = header_font
             cell.fill = header_fill
 
@@ -230,6 +247,8 @@ def export_excel(
                 if field in date_col_set:
                     val = _coerce_date(val)
                 cell = ws.cell(row=row_idx, column=col_idx, value=val)
+                if isinstance(val, str):
+                    cell.data_type = "s"  # 以 = 開頭的字串存成文字，不讓 openpyxl 當公式
                 if isinstance(val, (date, datetime)):
                     cell.number_format = date_format
                 w = _display_width(val) + 3

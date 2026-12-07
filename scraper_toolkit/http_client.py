@@ -10,7 +10,9 @@ import ipaddress
 import json
 import logging
 import os
+import posixpath
 import random
+import re
 import socket
 import threading
 import time
@@ -20,11 +22,46 @@ from urllib.parse import urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 
 log = logging.getLogger("scraper_toolkit.http")
 
 RETRY_STATUS = {429, 500, 502, 503, 504}
 MAX_REDIRECTS = 5
+MAX_CRAWL_DELAY = 60.0  # robots.txt 的 Crawl-delay 上限（秒），避免惡意站台讓程式睡死
+_QUERY_RE = re.compile(r"\?[^\s'\")>]*")
+
+
+def redact_url(url: str) -> str:
+    """遮蔽 URL 的帳密與查詢字串（常夾帶 token），供錯誤訊息與日誌使用。"""
+    try:
+        p = urlparse(url)
+        port = p.port
+    except ValueError:
+        return _redact_text(url)
+    if not p.scheme or not p.hostname:
+        return _redact_text(url)
+    host = f"{p.hostname}:{port}" if port else p.hostname
+    return f"{p.scheme}://{host}{p.path}" + ("?…" if p.query else "")
+
+
+def _iter_body(r: requests.Response):  # type: ignore[no-untyped-def]
+    """逐段讀回應；用 read1（有資料就回）才能在慢速滴灌時及時檢查總時限，舊版 urllib3 退回 iter_content。"""
+    read1 = getattr(r.raw, "read1", None)
+    if read1 is None:
+        yield from r.iter_content(65536)
+        return
+    while True:
+        chunk = read1(65536, decode_content=True)
+        if not chunk:
+            return
+        yield chunk
+
+
+def _redact_text(text: str) -> str:
+    return _QUERY_RE.sub("?…", text)
 
 
 class FetchError(Exception):
@@ -109,7 +146,7 @@ def guard_url(url: str, *, allow_private: bool = False) -> None:
     """
     p = urlparse(url)
     if p.scheme not in ("http", "https") or not p.hostname:
-        raise FetchError(f"{url} 只支援 http/https")
+        raise FetchError(f"{redact_url(url)} 只支援 http/https")
     if allow_private:
         return
     try:
@@ -119,11 +156,67 @@ def guard_url(url: str, *, allow_private: bool = False) -> None:
             proto=socket.IPPROTO_TCP,
         )
     except socket.gaierror as e:
-        raise FetchError(f"{url} DNS 解析失敗：{e}") from e
+        raise FetchError(f"{redact_url(url)} DNS 解析失敗：{e}") from e
     for info in infos:
         ip = ipaddress.ip_address(info[4][0].split("%")[0])
-        if not ip.is_global:
-            raise FetchError(f"{url} 解析到非公開位址 {ip}，已封鎖")
+        if not _is_public_ip(ip):
+            raise FetchError(f"{redact_url(url)} 解析到非公開位址 {ip}，已封鎖")
+
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """公開位址判斷；IPv6 內嵌 IPv4（mapped／相容／NAT64／6to4）時，內嵌的 IPv4 也必須是公開位址。"""
+    if not ip.is_global:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        n = int(ip)
+        embedded = []
+        if ip.ipv4_mapped:
+            embedded.append(ip.ipv4_mapped)
+        if n >> 32 in (0, 0xFFFF0000, 0x64FF9B << 64):  # ::a.b.c.d、::ffff:0:a.b.c.d、64:ff9b::/96
+            embedded.append(ipaddress.IPv4Address(n & 0xFFFFFFFF))
+        if n >> 112 == 0x2002:  # 6to4
+            embedded.append(ipaddress.IPv4Address((n >> 80) & 0xFFFFFFFF))
+        return all(e.is_global for e in embedded)
+    return True
+
+
+class _PinnedConnMixin:
+    """連線建立後、送出請求前，檢查實際連上的對端 IP 是否公開（擋 DNS rebinding：guard 與連線各解析一次的空窗）。"""
+
+    def _new_conn(self):  # type: ignore[no-untyped-def]
+        sock = super()._new_conn()  # type: ignore[misc]
+        try:
+            peer = ipaddress.ip_address(sock.getpeername()[0].split("%")[0])
+            if not _is_public_ip(peer):
+                raise FetchError(f"連線的實際位址 {peer} 非公開位址，已封鎖（疑似 DNS rebinding）")
+        except BaseException:
+            sock.close()
+            raise
+        return sock
+
+
+class _GuardedHTTPConnection(_PinnedConnMixin, HTTPConnection):
+    pass
+
+
+class _GuardedHTTPSConnection(_PinnedConnMixin, HTTPSConnection):
+    pass
+
+
+class _GuardedHTTPPool(HTTPConnectionPool):
+    ConnectionCls = _GuardedHTTPConnection
+
+
+class _GuardedHTTPSPool(HTTPSConnectionPool):
+    ConnectionCls = _GuardedHTTPSConnection
+
+
+class _GuardedAdapter(HTTPAdapter):
+    """直連（未經 proxy）時驗證對端 IP。使用 proxy 時對端是 proxy，此檢查不適用。"""
+
+    def init_poolmanager(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {"http": _GuardedHTTPPool, "https": _GuardedHTTPSPool}
 
 
 class PoliteClient:
@@ -142,6 +235,7 @@ class PoliteClient:
         respect_robots: bool = True,
         allow_private: bool = False,
         max_bytes: int = 10_000_000,
+        total_timeout: float = 60.0,
         cache: Optional[MemoryCache | FileCache] = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
@@ -156,10 +250,17 @@ class PoliteClient:
         self.respect_robots = respect_robots
         self.allow_private = allow_private
         self.max_bytes = max_bytes
+        self.total_timeout = total_timeout  # 單次回應（含慢速滴灌）的總時限，timeout 只管單次讀取
         self.cache = cache
         self.sleep = sleep
         self.clock = clock
-        self.session = session or requests.Session()
+        if session is None:
+            session = requests.Session()
+            if not allow_private:
+                adapter = _GuardedAdapter()
+                session.mount("http://", adapter)
+                session.mount("https://", adapter)
+        self.session = session
         self._last: Optional[float] = None
         self._robots: dict[str, RobotFileParser] = {}
 
@@ -168,9 +269,8 @@ class PoliteClient:
 
     def _http(self, url: str, check_robots: bool = True, headers: Optional[dict[str, str]] = None) -> tuple[int, bytes]:
         """GET with manual redirect handling (SSRF & robots checked on every hop)."""
-        req_headers = {"User-Agent": self.ua}
-        if headers:
-            req_headers.update(headers)
+        base_headers = {"User-Agent": self.ua}
+        req_headers = {**base_headers, **(headers or {})}
         for _ in range(MAX_REDIRECTS + 1):
             self._guard(url)
             r = self.session.get(
@@ -182,24 +282,30 @@ class PoliteClient:
             )
             try:
                 if r.is_redirect and "location" in r.headers:
+                    prev = url
                     url = urljoin(url, r.headers["location"])
+                    if self._origin(url) != self._origin(prev):
+                        req_headers = base_headers  # 跨 origin 不轉送 Authorization／Cookie 等自訂標頭
                     if check_robots and self.respect_robots and not self.allowed(url):
-                        raise Disallowed(url)
+                        raise Disallowed(redact_url(url))
                     continue
                 declared = r.headers.get("content-length", "")
                 if declared.isdigit() and int(declared) > self.max_bytes:
-                    raise FetchError(f"{url} 宣告大小 {declared} 位元組，超過上限 {self.max_bytes}")
+                    raise FetchError(f"{redact_url(url)} 宣告大小 {declared} 位元組，超過上限 {self.max_bytes}")
                 body: list[bytes] = []
                 total = 0
-                for chunk in r.iter_content(65536):
+                deadline = time.monotonic() + self.total_timeout
+                for chunk in _iter_body(r):
                     total += len(chunk)
                     if total > self.max_bytes:
-                        raise FetchError(f"{url} 回應超過上限 {self.max_bytes} 位元組")
+                        raise FetchError(f"{redact_url(url)} 回應超過上限 {self.max_bytes} 位元組")
+                    if time.monotonic() > deadline:
+                        raise FetchError(f"{redact_url(url)} 下載超過總時限 {self.total_timeout:g} 秒")
                     body.append(chunk)
                 return r.status_code, b"".join(body)
             finally:
                 r.close()
-        raise FetchError(f"{url} exceeded {MAX_REDIRECTS} redirects")
+        raise FetchError(f"{redact_url(url)} 轉址超過 {MAX_REDIRECTS} 次")
 
     def _wait(self, url: str) -> None:
         """Ensure at least max(min_delay, Crawl-delay) + jitter since last request."""
@@ -212,7 +318,7 @@ class PoliteClient:
 
     def _crawl_delay(self, url: str) -> float:
         rp = self._robots.get(self._origin(url))
-        return float((rp and rp.crawl_delay(self.ua)) or 0)
+        return min(float((rp and rp.crawl_delay(self.ua)) or 0), MAX_CRAWL_DELAY)
 
     @staticmethod
     def _origin(url: str) -> str:
@@ -239,7 +345,16 @@ class PoliteClient:
                 self._last = self.clock()
             rp.modified()
             self._robots[origin] = rp
-        return self._robots[origin].can_fetch(self.ua, url)
+        # 原始與「正規化後（requests 實際會送出的路徑）」兩者都要允許，擋 /public/../admin、//admin 繞過
+        return all(self._robots[origin].can_fetch(self.ua, u) for u in {url, self._canonical(url)})
+
+    @staticmethod
+    def _canonical(url: str) -> str:
+        p = urlparse(url)
+        path = posixpath.normpath("/" + p.path.lstrip("/")) if p.path else "/"
+        if p.path.endswith("/") and not path.endswith("/"):
+            path += "/"
+        return p._replace(path=path).geturl()
 
     def get(self, url: str, *, use_cache: bool = True, headers: Optional[dict[str, str]] = None) -> bytes:
         """Fetch URL and return raw bytes.
@@ -247,8 +362,9 @@ class PoliteClient:
         Raises Disallowed if blocked by robots.txt, or FetchError on failure.
         """
         if self.respect_robots and not self.allowed(url):
-            raise Disallowed(url)
+            raise Disallowed(redact_url(url))
 
+        use_cache = use_cache and not headers  # 帶自訂標頭（如 Authorization）的回應不讀寫快取，避免授權／匿名內容互相命中
         if use_cache and self.cache is not None:
             cached = self.cache.get(url)
             if cached is not None:
@@ -262,20 +378,20 @@ class PoliteClient:
                 if status in RETRY_STATUS:
                     err = f"HTTP {status}"
                 elif status >= 400:
-                    raise FetchError(f"{url} HTTP {status} (not retried)")
+                    raise FetchError(f"{redact_url(url)} HTTP {status}（不重試）")
                 else:
                     if use_cache and self.cache is not None:
                         self.cache.set(url, body)
                     return body
             except requests.RequestException as e:
-                err = repr(e)
+                err = _redact_text(repr(e))
             finally:
                 self._last = self.clock()
             if attempt < self.max_retries:
                 delay = self.backoff_base * (2 ** attempt) + random.uniform(0, self.jitter)
-                log.warning("%s failed (%s), retrying in %.2fs (%d/%d)", url, err, delay, attempt + 1, self.max_retries)
+                log.warning("%s 請求失敗（%s），%.2f 秒後重試（%d/%d）", redact_url(url), err, delay, attempt + 1, self.max_retries)
                 self.sleep(delay)
-        raise FetchError(f"{url} failed after {self.max_retries} retries: {err}")
+        raise FetchError(f"{redact_url(url)} 重試 {self.max_retries} 次後仍失敗：{err}")
 
     def get_text(self, url: str, encoding: str = "utf-8", **kwargs: Any) -> str:
         return self.get(url, **kwargs).decode(encoding, errors="replace")

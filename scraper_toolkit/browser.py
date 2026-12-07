@@ -8,7 +8,7 @@ from __future__ import annotations
 import importlib.util
 from typing import Any, Optional
 
-from scraper_toolkit.http_client import Disallowed, FetchError, PoliteClient, guard_url
+from scraper_toolkit.http_client import Disallowed, FetchError, PoliteClient, guard_url, redact_url
 
 
 class PlaywrightUnavailableError(RuntimeError):
@@ -76,15 +76,14 @@ class DynamicFetcher:
     ) -> str:
         """Load URL in headless Chromium and return rendered HTML."""
         guard_url(url, allow_private=self.allow_private)
-        if self.respect_robots and self.robots_client is not None:
-            if not self.robots_client.allowed(url):
-                raise Disallowed(url)
+        if self.respect_robots and not self._robots().allowed(url):
+            raise Disallowed(redact_url(url))
 
         if self._browser is None:
             self.start()
 
         timeout = timeout_ms if timeout_ms is not None else self.timeout_ms
-        context = self._browser.new_context(user_agent=self.user_agent)
+        context = self._browser.new_context(user_agent=self.user_agent, service_workers="block")
         context.route("**/*", self._route_guard)  # 轉址與子資源也逐一檢查
         try:
             page = context.new_page()
@@ -95,10 +94,19 @@ class DynamicFetcher:
         finally:
             context.close()
 
+    def _robots(self) -> PoliteClient:
+        """遵守 robots 但沒給 client 時，自動建立一個（同 UA、同 allow_private），不再靜默略過。"""
+        if self.robots_client is None:
+            self.robots_client = PoliteClient(user_agent=self.user_agent, allow_private=self.allow_private)
+        return self.robots_client
+
     def _route_guard(self, route: Any) -> None:
         try:
             guard_url(route.request.url, allow_private=self.allow_private)
-        except FetchError:
+            # 頁面導覽（含轉址）也要遵守 robots；子資源（圖片、腳本）不檢查
+            if self.respect_robots and route.request.is_navigation_request() and not self._robots().allowed(route.request.url):
+                raise Disallowed(route.request.url)
+        except (FetchError, Disallowed):
             route.abort("blockedbyclient")
         else:
             route.continue_()

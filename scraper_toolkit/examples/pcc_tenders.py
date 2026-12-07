@@ -19,6 +19,7 @@ from scraper_toolkit.http_client import PoliteClient
 
 PCC_PRIMARY_KEY = ("tender_id",)
 PCC_DATE_COLUMNS = ("publish_date", "deadline_date")
+MAX_HTML_BYTES = 2_000_000  # 惡意／異常頁面的解析成本上限；超過請先切分或改用開放資料 JSON
 
 _ROC_SLASH_RE = re.compile(r"^(\d{2,3})[/-](\d{1,2})[/-](\d{1,2})$")
 _ROC_COMPACT_RE = re.compile(r"^(\d{3})(\d{2})(\d{2})$")
@@ -66,6 +67,8 @@ def parse_pcc_opendata_json(content: bytes | str) -> list[dict[str, Any]]:
     text = content.decode("utf-8", errors="replace") if isinstance(content, bytes) else content
     payload = json.loads(text)
     records = payload.get("records", []) if isinstance(payload, dict) else payload
+    if not isinstance(records, list) or not all(isinstance(r, dict) for r in records):
+        raise ValueError("JSON 格式不符：預期為物件陣列，或含 records 物件陣列的物件")
 
     rows: list[dict[str, Any]] = []
     for rec in records:
@@ -98,6 +101,8 @@ def parse_pcc_html(content: bytes | str, *, base_url: str = "https://web.pcc.gov
       [0] 項次, [1] 機關名稱, [2] 標案案號 + 標案名稱 (with <a> link),
       [3] 招標方式, [4] 公告日期, [5] 截止投標, [6] 預算金額
     """
+    if len(content) > MAX_HTML_BYTES:
+        raise ValueError(f"HTML 過大（{len(content)} 位元組，上限 {MAX_HTML_BYTES}）：請先切分或改用開放資料 JSON")
     html = content.decode("utf-8", errors="replace") if isinstance(content, bytes) else content
     soup = BeautifulSoup(html, "html.parser")
     table = soup.find("table", id="tpam") or soup.find("table", class_="tb_01") or soup.find("table")
@@ -107,7 +112,7 @@ def parse_pcc_html(content: bytes | str, *, base_url: str = "https://web.pcc.gov
     rows: list[dict[str, Any]] = []
     tbody = table.find("tbody") or table
     for tr in tbody.find_all("tr"):
-        tds = tr.find_all("td")
+        tds = tr.find_all("td", recursive=False)  # 不往下找：未閉合的 <td> 會巢狀，遞迴搜尋成本呈二次方
         if len(tds) < 6:
             continue
         org_name = tds[1].get_text(" ", strip=True)

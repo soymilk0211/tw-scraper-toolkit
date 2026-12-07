@@ -69,8 +69,8 @@ def parse_mops_openapi_json(content: bytes | str) -> list[dict[str, Any]]:
     """Parse TWSE OpenAPI JSON array (e.g. /v1/opendata/t187ap06_L_ci)."""
     text = content.decode("utf-8", errors="replace") if isinstance(content, bytes) else content
     payload = json.loads(text)
-    if not isinstance(payload, list):
-        raise ValueError("Expected a JSON list of financial statement records")
+    if not isinstance(payload, list) or not all(isinstance(r, dict) for r in payload):
+        raise ValueError("JSON 格式不符：預期為財報紀錄（物件）組成的陣列")
     return [_normalize_income_record(rec) for rec in payload]
 
 
