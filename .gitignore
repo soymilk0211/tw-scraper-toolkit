@@ -11,3 +11,4 @@ out/
 *.xlsx
 !fixtures/*.xlsx
 TEST_RESULT.md
+_cgu/

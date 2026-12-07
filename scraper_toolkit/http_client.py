@@ -12,6 +12,7 @@ import logging
 import os
 import random
 import socket
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -91,11 +92,38 @@ class FileCache:
 
     def set(self, url: str, data: bytes) -> None:
         data_path, meta_path = self._paths(url)
-        data_path.write_bytes(data)
-        meta_path.write_text(
-            json.dumps({"url": url, "ts": self.clock()}, ensure_ascii=False),
-            encoding="utf-8",
+        # 先寫暫存檔再 os.replace，讀者不會看到半成品；先換資料、最後換 meta（meta 是命中條件）
+        for path, payload in (
+            (data_path, data),
+            (meta_path, json.dumps({"url": url, "ts": self.clock()}, ensure_ascii=False).encode("utf-8")),
+        ):
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_bytes(payload)
+            os.replace(tmp, path)
+
+
+def guard_url(url: str, *, allow_private: bool = False) -> None:
+    """基本 SSRF 防護：只允許 http/https，且解析後須為公開 IP（allow_private=True 時略過）。
+
+    shortcut: 檢查與實際連線之間仍有 DNS rebinding 空窗，高敏感環境請加出口 proxy／防火牆。
+    """
+    p = urlparse(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        raise FetchError(f"{url} 只支援 http/https")
+    if allow_private:
+        return
+    try:
+        infos = socket.getaddrinfo(
+            p.hostname,
+            p.port or (443 if p.scheme == "https" else 80),
+            proto=socket.IPPROTO_TCP,
         )
+    except socket.gaierror as e:
+        raise FetchError(f"{url} DNS 解析失敗：{e}") from e
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if not ip.is_global:
+            raise FetchError(f"{url} 解析到非公開位址 {ip}，已封鎖")
 
 
 class PoliteClient:
@@ -136,24 +164,7 @@ class PoliteClient:
         self._robots: dict[str, RobotFileParser] = {}
 
     def _guard(self, url: str) -> None:
-        """Basic SSRF guard: only allow http/https and public IPs unless allow_private=True."""
-        p = urlparse(url)
-        if p.scheme not in ("http", "https") or not p.hostname:
-            raise FetchError(f"{url} only supports http/https")
-        if self.allow_private:
-            return
-        try:
-            infos = socket.getaddrinfo(
-                p.hostname,
-                p.port or (443 if p.scheme == "https" else 80),
-                proto=socket.IPPROTO_TCP,
-            )
-        except socket.gaierror as e:
-            raise FetchError(f"{url} DNS resolution failed: {e}") from e
-        for info in infos:
-            ip = ipaddress.ip_address(info[4][0].split("%")[0])
-            if not ip.is_global:
-                raise FetchError(f"{url} resolved to non-public address {ip}, blocked")
+        guard_url(url, allow_private=self.allow_private)
 
     def _http(self, url: str, check_robots: bool = True, headers: Optional[dict[str, str]] = None) -> tuple[int, bytes]:
         """GET with manual redirect handling (SSRF & robots checked on every hop)."""
@@ -175,12 +186,15 @@ class PoliteClient:
                     if check_robots and self.respect_robots and not self.allowed(url):
                         raise Disallowed(url)
                     continue
+                declared = r.headers.get("content-length", "")
+                if declared.isdigit() and int(declared) > self.max_bytes:
+                    raise FetchError(f"{url} 宣告大小 {declared} 位元組，超過上限 {self.max_bytes}")
                 body: list[bytes] = []
                 total = 0
                 for chunk in r.iter_content(65536):
                     total += len(chunk)
                     if total > self.max_bytes:
-                        raise FetchError(f"{url} response exceeded {self.max_bytes} bytes")
+                        raise FetchError(f"{url} 回應超過上限 {self.max_bytes} 位元組")
                     body.append(chunk)
                 return r.status_code, b"".join(body)
             finally:

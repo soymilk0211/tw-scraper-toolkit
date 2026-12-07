@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -23,7 +24,7 @@ from scraper_toolkit.examples.pcc_tenders import (
     parse_pcc_opendata_json,
 )
 from scraper_toolkit.exporters import ExportResult, export_csv, export_excel, export_google_sheets
-from scraper_toolkit.http_client import FileCache, PoliteClient
+from scraper_toolkit.http_client import Disallowed, FetchError, FileCache, PoliteClient
 
 
 def _export_rows(
@@ -59,6 +60,8 @@ def _export_rows(
 
 
 def _build_client(args: argparse.Namespace) -> PoliteClient:
+    if getattr(args, "allow_private", False):
+        print("警告：已關閉內網位址防護（--allow-private），請勿用於不受信任的網址。", file=sys.stderr)
     cache = FileCache(args.cache_dir) if getattr(args, "cache_dir", None) else None
     ua = getattr(args, "user_agent", None) or os.environ.get(
         "USER_AGENT", "ScraperToolkit/0.1 (+https://github.com/soymilk0211/scraper-toolkit)"
@@ -94,7 +97,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pcc.add_argument("--incremental", action="store_true", help="Append only new rows matched by tender_id.")
     p_pcc.add_argument("--cache-dir", default=None, help="Optional HTTP response cache directory.")
     p_pcc.add_argument("--delay", type=float, default=1.5, help="Minimum delay between HTTP requests (seconds).")
-    p_pcc.add_argument("--allow-private", action="store_true", help="Allow localhost/private IPs (testing only).")
+    p_pcc.add_argument("--allow-private", action="store_true", help="允許連線 localhost／內網位址（僅限測試，會關閉 SSRF 防護）。")
 
     # mops
     p_mops = sub.add_parser("mops", help="Parse MOPS/TWSE Open Data CSV/JSON or iXBRL financial reports.")
@@ -108,14 +111,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_mops.add_argument("--incremental", action="store_true", help="Append only new rows matched by primary key.")
     p_mops.add_argument("--cache-dir", default=None, help="Optional HTTP response cache directory.")
     p_mops.add_argument("--delay", type=float, default=1.5, help="Minimum delay between HTTP requests (seconds).")
-    p_mops.add_argument("--allow-private", action="store_true", help="Allow localhost/private IPs (testing only).")
+    p_mops.add_argument("--allow-private", action="store_true", help="允許連線 localhost／內網位址（僅限測試，會關閉 SSRF 防護）。")
 
     return parser
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    """進入點：預期內的錯誤（檔案、格式、網路、缺設定）以友善訊息回報，不顯示 traceback。"""
+    args = build_parser().parse_args(argv)
+    try:
+        return _run(args)
+    except (FetchError, Disallowed) as e:
+        return _fail(f"抓取失敗：{e}", "請確認網址可連線、未被 robots.txt 禁止；測試本機站台才需 --allow-private。")
+    except FileNotFoundError as e:
+        return _fail(f"找不到檔案：{e.filename}", "請檢查 --input 路徑（範例檔在 fixtures/）。")
+    except (ValueError, UnicodeDecodeError, ET.ParseError) as e:
+        return _fail(f"輸入內容無法解析：{e}", "請確認檔案格式與 --input-type 相符。")
+    except ImportError as e:
+        return _fail(f"缺少套件：{e}", "請執行 pip install -r requirements.txt。")
+    except OSError as e:
+        return _fail(f"檔案寫入或讀取失敗：{e}", "請確認輸出路徑可寫入，且檔案未被 Excel 開啟占用。")
+
+
+def _fail(message: str, hint: str) -> int:
+    print(f"錯誤：{message}\n提示：{hint}", file=sys.stderr)
+    return 2
+
+
+def _run(args: argparse.Namespace) -> int:
 
     if args.command == "demo":
         run_demo(out_dir=args.out_dir)
@@ -141,7 +164,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             date_columns=PCC_DATE_COLUMNS,
             sheet_name="PCC_Tenders",
         )
-        print(f"Exported PCC tenders -> {res.target} (total={res.total_rows}, added={res.added_rows}, skipped={res.skipped_rows})")
+        print(f"已匯出政府標案 → {res.target}（共 {res.total_rows} 筆，新增 {res.added_rows}，略過重複 {res.skipped_rows}）")
         return 0
 
     if args.command == "mops":
@@ -184,7 +207,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             date_columns=date_cols,
             sheet_name="MOPS_Financials",
         )
-        print(f"Exported MOPS data -> {res.target} (total={res.total_rows}, added={res.added_rows}, skipped={res.skipped_rows})")
+        print(f"已匯出財報資料 → {res.target}（共 {res.total_rows} 筆，新增 {res.added_rows}，略過重複 {res.skipped_rows}）")
         return 0
 
     return 1

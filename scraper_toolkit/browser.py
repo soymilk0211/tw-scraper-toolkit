@@ -8,7 +8,7 @@ from __future__ import annotations
 import importlib.util
 from typing import Any, Optional
 
-from scraper_toolkit.http_client import Disallowed, PoliteClient
+from scraper_toolkit.http_client import Disallowed, FetchError, PoliteClient, guard_url
 
 
 class PlaywrightUnavailableError(RuntimeError):
@@ -30,12 +30,14 @@ class DynamicFetcher:
         respect_robots: bool = True,
         robots_client: Optional[PoliteClient] = None,
         timeout_ms: int = 30_000,
+        allow_private: bool = False,
     ):
         self.user_agent = user_agent
         self.headless = headless
         self.respect_robots = respect_robots
         self.robots_client = robots_client
         self.timeout_ms = timeout_ms
+        self.allow_private = allow_private
         self._playwright: Any = None
         self._browser: Any = None
 
@@ -45,8 +47,7 @@ class DynamicFetcher:
             return sync_playwright
         except ImportError as exc:
             raise PlaywrightUnavailableError(
-                "Playwright is not installed. Install it with: "
-                "pip install playwright && playwright install chromium"
+                "尚未安裝 Playwright。請執行：pip install playwright && playwright install chromium"
             ) from exc
 
     def start(self) -> "DynamicFetcher":
@@ -74,6 +75,7 @@ class DynamicFetcher:
         timeout_ms: Optional[int] = None,
     ) -> str:
         """Load URL in headless Chromium and return rendered HTML."""
+        guard_url(url, allow_private=self.allow_private)
         if self.respect_robots and self.robots_client is not None:
             if not self.robots_client.allowed(url):
                 raise Disallowed(url)
@@ -83,6 +85,7 @@ class DynamicFetcher:
 
         timeout = timeout_ms if timeout_ms is not None else self.timeout_ms
         context = self._browser.new_context(user_agent=self.user_agent)
+        context.route("**/*", self._route_guard)  # 轉址與子資源也逐一檢查
         try:
             page = context.new_page()
             page.goto(url, wait_until=wait_until, timeout=timeout)
@@ -91,6 +94,14 @@ class DynamicFetcher:
             return str(page.content())
         finally:
             context.close()
+
+    def _route_guard(self, route: Any) -> None:
+        try:
+            guard_url(route.request.url, allow_private=self.allow_private)
+        except FetchError:
+            route.abort("blockedbyclient")
+        else:
+            route.continue_()
 
     def __enter__(self) -> "DynamicFetcher":
         return self.start()

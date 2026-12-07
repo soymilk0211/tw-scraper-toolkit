@@ -105,14 +105,14 @@ def test_rate_limit_and_jitter(mock_server, fake_clock):
 def test_ssrf_guard_blocks_private_ip_by_default(mock_server, fake_clock):
     base, _ = mock_server
     client = _make_client(fake_clock, allow_private=False, respect_robots=False)
-    with pytest.raises(FetchError, match="non-public"):
+    with pytest.raises(FetchError, match="非公開"):
         client.get(f"{base}/page")
 
 
 def test_max_bytes_guard(mock_server, fake_clock):
     base, _ = mock_server
     client = _make_client(fake_clock, max_bytes=1024, respect_robots=False)
-    with pytest.raises(FetchError, match="exceeded"):
+    with pytest.raises(FetchError, match="超過上限"):
         client.get(f"{base}/big")
 
 

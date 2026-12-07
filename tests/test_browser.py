@@ -10,7 +10,7 @@ from scraper_toolkit.http_client import Disallowed, PoliteClient
 
 
 def test_missing_playwright_raises_helpful_error(monkeypatch):
-    fetcher = DynamicFetcher(respect_robots=False)
+    fetcher = DynamicFetcher(respect_robots=False, allow_private=True)
 
     def _fail():
         raise PlaywrightUnavailableError("Playwright is not installed.")
@@ -32,7 +32,7 @@ def test_dynamic_fetcher_with_mocked_playwright(monkeypatch):
     fake_sync_pw = MagicMock()
     fake_sync_pw.return_value.start.return_value = fake_pw_instance
 
-    fetcher = DynamicFetcher(user_agent="MockPW/1.0", respect_robots=False)
+    fetcher = DynamicFetcher(user_agent="MockPW/1.0", respect_robots=False, allow_private=True)
     monkeypatch.setattr(fetcher, "_load_sync_playwright", lambda: fake_sync_pw)
 
     with fetcher as f:
@@ -55,7 +55,7 @@ def test_dynamic_fetcher_respects_robots(mock_server, fake_clock):
         sleep=fake_clock.sleep,
         clock=fake_clock.clock,
     )
-    fetcher = DynamicFetcher(respect_robots=True, robots_client=robots_client)
+    fetcher = DynamicFetcher(respect_robots=True, robots_client=robots_client, allow_private=True)
     with pytest.raises(Disallowed):
         fetcher.fetch_html(f"{base}/private/secret")
 
@@ -63,6 +63,6 @@ def test_dynamic_fetcher_respects_robots(mock_server, fake_clock):
 @pytest.mark.skipif(not is_playwright_available(), reason="Playwright is optional and not installed")
 def test_playwright_optional_smoke(mock_server):
     base, _ = mock_server
-    with DynamicFetcher(respect_robots=False) as fetcher:
+    with DynamicFetcher(respect_robots=False, allow_private=True) as fetcher:
         html = fetcher.fetch_html(f"{base}/page")
     assert "Hello" in html

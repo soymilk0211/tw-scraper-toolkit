@@ -71,7 +71,7 @@ def paginate_cursor(
         max_pages: Optional hard cap on total pages fetched.
     """
     cursor = initial_cursor
-    seen_cursors: set[str] = set()
+    seen_cursors: set[str] = {initial_cursor} if initial_cursor else set()
     fetched = 0
     while max_pages is None or fetched < max_pages:
         items, next_cursor = fetch_page(cursor)

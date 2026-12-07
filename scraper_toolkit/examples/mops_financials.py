@@ -115,12 +115,17 @@ def parse_ixbrl_facts(content: bytes | str, *, company_code: str = "") -> list[d
         concept = elem.attrib.get("name", "").strip()
         context_ref = elem.attrib.get("contextRef", "").strip()
         unit_ref = elem.attrib.get("unitRef", "").strip()
-        scale = int(elem.attrib.get("scale", "0"))
+        try:
+            scale = int(elem.attrib.get("scale", "0").strip() or 0)
+        except ValueError:
+            scale = None  # 壞 scale：該筆數值留空，不讓整份解析失敗
         sign = elem.attrib.get("sign", "").strip()
 
         raw_text = "".join(elem.itertext()).strip()
         numeric = _to_float(raw_text)
-        if numeric is not None:
+        if numeric is not None and scale is None:
+            numeric = None
+        elif numeric is not None:
             numeric = numeric * (10 ** scale)
             if sign == "-":
                 numeric = -abs(numeric)

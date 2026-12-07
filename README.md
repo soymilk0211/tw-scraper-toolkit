@@ -8,6 +8,18 @@
 
 ---
 
+## 快速開始
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m scraper_toolkit pcc --input fixtures/pcc_tenders_sample.html --format excel --output out/tenders.xlsx
+```
+
+約一分鐘內得到排版好的 `out/tenders.xlsx`（凍結表頭、欄寬自動、日期格式正確）。想先看完整流程，再跑下面的離線示範。
+
+---
+
 ## 一鍵離線示範（全虛構資料）
 
 不需要任何 API 金鑰、也不會發送外部網路請求，直接啟動本機模擬伺服器跑完整流程（`robots.txt` 阻擋、HTTP 503 重試、下一頁分頁、快取命中、CSV/Excel 增量更新、政府標案與 iXBRL 財報解析）：
@@ -85,7 +97,7 @@ scraper-toolkit/
 ├── docs/demo-output.txt    # 實際 demo 終端機輸出
 ├── requirements.txt
 ├── requirements-dev.txt
-├── .env.example
+├── .env.example            # 實際只讀 USER_AGENT、GOOGLE_APPLICATION_CREDENTIALS
 └── LICENSE
 ```
 
@@ -203,7 +215,26 @@ gcloud scheduler jobs create http scraper-daily \
 - **測試範圍**：所有自動化測試（`tests/`）皆由本專案自行撰寫，使用本機 `http.server` 模擬站、虛構 HTML/JSON/CSV/iXBRL 樣本與 mocked `gspread` 驗證，未對任何真實外部網站或真實 Google Sheets 帳號進行整合測試。
 - **Playwright**：列為選配依賴，未納入預設 `requirements.txt`；動態抓取測試使用 mock 驗證，實體瀏覽器測試在未安裝 Playwright 時自動略過。
 - **SSRF 防護限制**：`PoliteClient._guard` 在連線前解析 DNS 檢查是否為公開 IP，但與實際連線之間仍存在 DNS rebinding 空窗；高敏感雲端環境請搭配出口 Proxy 或 VPC 防火牆。
+- **驗證等級**：上述功能皆為「本機單元／mock 測試通過」；對真實站台欄位相容性、真實 Google Sheets、真實瀏覽器導向安全，皆**未驗證**。
+- **瀏覽器動態抓取（Playwright）**：導覽前及每個請求（含轉址、子資源）都會套用與 `PoliteClient` 相同的公開 IP 檢查，但僅以 mock 測試，未用真實 Chromium 驗證；同樣有 DNS rebinding 空窗。
+- **並行執行**：快取寫入為原子置換；但 CSV／Excel／Google Sheets 的增量更新是「讀取→比對→寫入」，**同一輸出同時跑兩個工作可能遺失或重複資料**。排程請避免重疊（cron 可用 `flock`），本工具未內建跨程序鎖。
+- **`--allow-private`**：會關閉內網位址防護（執行時印出警告），僅供測試本機站台，不要用於不受信任的網址。
+- **測試環境**：測試需要能在本機綁定 `127.0.0.1` 的 loopback socket；沙箱／受限 CI 若禁止會有測試錯誤，並非程式問題。
 - **成本**：本機執行與 CSV/Excel 輸出完全免費；若部署於 GCP Cloud Run Jobs + Cloud Scheduler，費用未查證，請依 GCP 官方最新價格與免費額度自行評估。
+
+---
+
+## 常見問題與疑難排解
+
+| 狀況 | 原因與處理 |
+|---|---|
+| `錯誤：找不到檔案` | `--input` 路徑錯誤；範例檔在 `fixtures/`。 |
+| `錯誤：輸入內容無法解析` | 檔案格式與 `--input-type` 不符，或內容不是有效 JSON／XML／CSV。 |
+| `錯誤：抓取失敗 … 非公開位址` | 預設擋內網／localhost（SSRF 防護）；測試本機站台才加 `--allow-private`。 |
+| `抓取失敗 … Disallowed` | 該網站 robots.txt 禁止；請勿繞過，改找官方開放資料。 |
+| `找不到 Google 憑證` | 設定 `GOOGLE_APPLICATION_CREDENTIALS`，並把試算表共用給服務帳戶 email。 |
+| Excel 輸出失敗（OSError） | 檔案正被 Excel 開啟；關閉後重跑。 |
+| 中文在 CSV 亂碼 | 輸出為 UTF-8 BOM，請用「資料→從文字/CSV」匯入或直接以 Excel 開啟。 |
 
 ---
 
@@ -263,6 +294,7 @@ All tests run offline against a local `http.server` mock site, local fictional f
 
 - All tests in `tests/` are self-written unit/integration tests using a local mock HTTP server, fictional fixtures, and mocks; no live requests were made against `web.pcc.gov.tw`, `mops.twse.com.tw`, `openapi.twse.com.tw`, or a real Google Sheets account.
 - Live `robots.txt` policies, current HTML table markup on `web.pcc.gov.tw`, and exact column names / rate limits on `openapi.twse.com.tw` are **unverified against live endpoints — verify before production use**.
+- Incremental exports are read-modify-write with no cross-process lock: do not run two jobs against the same output concurrently. Browser fetching is mock-tested only.
 - `PoliteClient._guard` checks DNS resolution before connecting but does not eliminate DNS rebinding windows; use an egress proxy or VPC firewall in high-security deployments.
 
 ### License

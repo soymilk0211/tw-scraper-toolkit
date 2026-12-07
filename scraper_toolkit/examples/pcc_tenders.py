@@ -48,10 +48,14 @@ def roc_to_iso_date(raw: Any) -> str:
 
 
 def _parse_amount(raw: Any) -> int | None:
+    """金額轉整數：容許千分位、空白、「元」「NT$」；保留負號；小數四捨五入；無法解析回傳 None。"""
     if raw is None:
         return None
-    cleaned = re.sub(r"[^\d]", "", str(raw))
-    return int(cleaned) if cleaned else None
+    text = re.sub(r"[,\s元]|NT\$|\$", "", str(raw))
+    try:
+        return int(round(float(text)))
+    except (ValueError, OverflowError):
+        return None
 
 
 def parse_pcc_opendata_json(content: bytes | str) -> list[dict[str, Any]]:

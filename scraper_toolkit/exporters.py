@@ -272,7 +272,13 @@ def export_google_sheets(
         import google.auth
         import gspread
 
-        creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/spreadsheets"])
+        try:
+            creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/spreadsheets"])
+        except google.auth.exceptions.DefaultCredentialsError as exc:
+            raise ValueError(
+                "找不到 Google 憑證：請設定環境變數 GOOGLE_APPLICATION_CREDENTIALS 指向服務帳戶 JSON，"
+                "並把試算表共用給該服務帳戶的 email。"
+            ) from exc
         client = gspread.authorize(creds)
 
     book = client.open_by_key(spreadsheet_id)
