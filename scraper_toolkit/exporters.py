@@ -119,6 +119,7 @@ def export_csv(
     existing: list[dict[str, Any]] = []
     existing_fields: list[str] = []
     if incremental and out_path.exists():
+        csv.field_size_limit(1 << 30)  # 讀回自己寫的檔：預設 131072 字元上限會讓含長欄位的舊檔永遠讀不回來
         with out_path.open("r", encoding="utf-8-sig", newline="") as f:
             reader = csv.DictReader(f)
             existing_fields = [_csv_unsafe(f) for f in (reader.fieldnames or [])]
@@ -175,6 +176,7 @@ def export_excel(
       - Optional primary-key deduplication & incremental append
     """
     from openpyxl import Workbook, load_workbook
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
     from openpyxl.styles import Font, PatternFill
     from openpyxl.utils import get_column_letter
 
@@ -232,7 +234,7 @@ def export_excel(
     header_fill = PatternFill(start_color="E8EEF5", end_color="E8EEF5", fill_type="solid")
 
     if fields:
-        ws.append(fields)
+        ws.append([ILLEGAL_CHARACTERS_RE.sub("", f) for f in fields])
         for col_idx in range(1, len(fields) + 1):
             cell = ws.cell(row=1, column=col_idx)
             cell.data_type = "s"
@@ -244,6 +246,8 @@ def export_excel(
         for row_idx, r in enumerate(final_rows, start=2):
             for col_idx, field in enumerate(fields, start=1):
                 val = r.get(field)
+                if isinstance(val, str):
+                    val = ILLEGAL_CHARACTERS_RE.sub("", val)  # XML 不允許的控制字元會讓 openpyxl 整批失敗
                 if field in date_col_set:
                     val = _coerce_date(val)
                 cell = ws.cell(row=row_idx, column=col_idx, value=val)

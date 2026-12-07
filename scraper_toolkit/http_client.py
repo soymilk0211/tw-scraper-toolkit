@@ -18,8 +18,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import urljoin, urlparse
-from urllib.robotparser import RobotFileParser
+from urllib.parse import unquote, urljoin, urlparse
+from urllib.request import getproxies
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -31,7 +31,7 @@ log = logging.getLogger("scraper_toolkit.http")
 RETRY_STATUS = {429, 500, 502, 503, 504}
 MAX_REDIRECTS = 5
 MAX_CRAWL_DELAY = 60.0  # robots.txt 的 Crawl-delay 上限（秒），避免惡意站台讓程式睡死
-_QUERY_RE = re.compile(r"\?[^\s'\")>]*")
+_QUERY_RE = re.compile(r"\?\S*")  # 到空白為止（寧可多遮蔽：' ) 等字元都可能是查詢字串的一部分）
 
 
 def redact_url(url: str) -> str:
@@ -62,6 +62,57 @@ def _iter_body(r: requests.Response):  # type: ignore[no-untyped-def]
 
 def _redact_text(text: str) -> str:
     return _QUERY_RE.sub("?…", text)
+
+
+class _Robots:
+    """RFC 9309 的 robots.txt 比對：支援 * 與 $ 萬用字元、最長規則優先（同長度 Allow 優先）、略過 BOM。"""
+
+    def __init__(self, lines: list[str], agent: str, *, disallow_all: bool = False):
+        self.disallow_all = disallow_all
+        self.delay = 0.0
+        self._rules: list[tuple[bool, re.Pattern[str], int]] = []
+        token = re.split(r"[/\s]", agent.strip(), maxsplit=1)[0].lower()
+        groups: dict[str, list[tuple[str, str]]] = {}
+        agents: list[str] = []
+        in_rules = False
+        for raw in lines:
+            line = raw.lstrip("\ufeff").split("#", 1)[0].strip()
+            field, sep, value = line.partition(":")
+            if not sep:
+                continue
+            field, value = field.strip().lower(), value.strip()
+            if field == "user-agent":
+                if in_rules:
+                    agents, in_rules = [], False
+                agents.append(value.lower())
+                groups.setdefault(value.lower(), [])
+            elif field in ("allow", "disallow", "crawl-delay") and agents:
+                in_rules = True
+                for a in agents:
+                    groups[a].append((field, value))
+        chosen = groups.get(token) if token in groups else groups.get("*", [])
+        for field, value in chosen:
+            if field == "crawl-delay":
+                try:
+                    self.delay = max(0.0, float(value))
+                except ValueError:
+                    pass
+            elif value:  # 空的 Disallow 代表全部允許
+                pattern = re.escape(unquote(value)).replace(r"\*", ".*")
+                if pattern.endswith(r"\$"):
+                    pattern = pattern[:-2] + "$"
+                self._rules.append((field == "allow", re.compile(pattern), len(value)))
+
+    def allowed(self, url: str) -> bool:
+        if self.disallow_all:
+            return False
+        p = urlparse(url)
+        target = unquote((p.path or "/") + (f"?{p.query}" if p.query else ""))
+        best: tuple[int, bool] = (-1, True)
+        for allow, pattern, length in self._rules:
+            if pattern.match(target) and (length, allow) > best:
+                best = (length, allow)
+        return best[1]
 
 
 class FetchError(Exception):
@@ -260,9 +311,11 @@ class PoliteClient:
                 adapter = _GuardedAdapter()
                 session.mount("http://", adapter)
                 session.mount("https://", adapter)
+                if session.trust_env and (getproxies().get("http") or getproxies().get("https")):
+                    log.warning("偵測到 HTTP_PROXY／HTTPS_PROXY 環境變數：經 proxy 連線時無法驗證對端 IP，內網防護僅剩 DNS 檢查。")
         self.session = session
         self._last: Optional[float] = None
-        self._robots: dict[str, RobotFileParser] = {}
+        self._robots: dict[str, _Robots] = {}
 
     def _guard(self, url: str) -> None:
         guard_url(url, allow_private=self.allow_private)
@@ -318,7 +371,7 @@ class PoliteClient:
 
     def _crawl_delay(self, url: str) -> float:
         rp = self._robots.get(self._origin(url))
-        return min(float((rp and rp.crawl_delay(self.ua)) or 0), MAX_CRAWL_DELAY)
+        return min(rp.delay if rp else 0.0, MAX_CRAWL_DELAY)
 
     @staticmethod
     def _origin(url: str) -> str:
@@ -329,24 +382,21 @@ class PoliteClient:
         """Check robots.txt for the target URL, caching per origin."""
         origin = self._origin(url)
         if origin not in self._robots:
-            rp = RobotFileParser()
+            rp = _Robots([], self.ua)
             try:
                 self._wait(url)
                 status, body = self._http(origin + "/robots.txt", check_robots=False)
                 if status == 200:
-                    rp.parse(body.decode("utf-8", "replace").splitlines())
-                elif 400 <= status < 500:
-                    rp.parse([])  # No robots.txt -> allow
-                else:
-                    rp.disallow_all = True  # 5xx -> fail closed
+                    rp = _Robots(body.decode("utf-8", "replace").splitlines(), self.ua)
+                elif not 400 <= status < 500:
+                    rp = _Robots([], self.ua, disallow_all=True)  # 5xx -> fail closed；4xx 視為沒有 robots.txt（RFC 9309）
             except (requests.RequestException, FetchError):
-                rp.disallow_all = True
+                rp = _Robots([], self.ua, disallow_all=True)
             finally:
                 self._last = self.clock()
-            rp.modified()
             self._robots[origin] = rp
         # 原始與「正規化後（requests 實際會送出的路徑）」兩者都要允許，擋 /public/../admin、//admin 繞過
-        return all(self._robots[origin].can_fetch(self.ua, u) for u in {url, self._canonical(url)})
+        return all(self._robots[origin].allowed(u) for u in {url, self._canonical(url)})
 
     @staticmethod
     def _canonical(url: str) -> str:
@@ -364,9 +414,10 @@ class PoliteClient:
         if self.respect_robots and not self.allowed(url):
             raise Disallowed(redact_url(url))
 
+        cache_key = f"private|{url}" if self.allow_private else url  # 關閉內網防護時抓的內容，不能被一般模式命中
         use_cache = use_cache and not headers  # 帶自訂標頭（如 Authorization）的回應不讀寫快取，避免授權／匿名內容互相命中
         if use_cache and self.cache is not None:
-            cached = self.cache.get(url)
+            cached = self.cache.get(cache_key)
             if cached is not None:
                 return cached
 
@@ -381,7 +432,7 @@ class PoliteClient:
                     raise FetchError(f"{redact_url(url)} HTTP {status}（不重試）")
                 else:
                     if use_cache and self.cache is not None:
-                        self.cache.set(url, body)
+                        self.cache.set(cache_key, body)
                     return body
             except requests.RequestException as e:
                 err = _redact_text(repr(e))

@@ -13,7 +13,7 @@ import re
 from typing import Any, Sequence
 from urllib.parse import urljoin
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString, Tag
 
 from scraper_toolkit.http_client import PoliteClient
 
@@ -94,6 +94,31 @@ def parse_pcc_opendata_json(content: bytes | str) -> list[dict[str, Any]]:
     return rows
 
 
+_CELL_BOUNDARY = {"td", "th", "tr", "table"}
+
+
+def _own_nodes(cell: Tag):  # type: ignore[no-untyped-def]
+    """走訪儲存格自己的內容，不鑽進巢狀 td/tr/table：未閉合的 <td> 會把後面整張表包進來，整棵取文字成本呈二次方。"""
+    stack = list(reversed(cell.contents))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Tag):
+            if node.name in _CELL_BOUNDARY:
+                continue
+            yield node
+            stack.extend(reversed(node.contents))
+        elif isinstance(node, NavigableString):
+            yield node
+
+
+def _cell_text(cell: Tag, sep: str = " ") -> str:
+    return sep.join(t for n in _own_nodes(cell) if isinstance(n, NavigableString) and (t := str(n).strip()))
+
+
+def _cell_link(cell: Tag) -> Tag | None:
+    return next((n for n in _own_nodes(cell) if isinstance(n, Tag) and n.name == "a" and n.get("href")), None)
+
+
 def parse_pcc_html(content: bytes | str, *, base_url: str = "https://web.pcc.gov.tw") -> list[dict[str, Any]]:
     """Parse a saved PCC tender announcement HTML table into normalized rows.
 
@@ -115,12 +140,12 @@ def parse_pcc_html(content: bytes | str, *, base_url: str = "https://web.pcc.gov
         tds = tr.find_all("td", recursive=False)  # 不往下找：未閉合的 <td> 會巢狀，遞迴搜尋成本呈二次方
         if len(tds) < 6:
             continue
-        org_name = tds[1].get_text(" ", strip=True)
-        link = tds[2].find("a", href=True)
-        raw_case = tds[2].get_text("\n", strip=True)
+        org_name = _cell_text(tds[1])
+        link = _cell_link(tds[2])
+        raw_case = _cell_text(tds[2], "\n")
         parts = [p.strip() for p in raw_case.splitlines() if p.strip()]
         if link:
-            title = link.get_text(" ", strip=True)
+            title = _cell_text(link)
             job_number = parts[0] if parts and parts[0] != title else (tds[2].get("data-job-number") or "")
             url = urljoin(base_url, link["href"])
         else:
@@ -128,10 +153,10 @@ def parse_pcc_html(content: bytes | str, *, base_url: str = "https://web.pcc.gov
             title = parts[1] if len(parts) > 1 else raw_case
             url = ""
 
-        tender_type = tds[3].get_text(" ", strip=True)
-        publish_date = roc_to_iso_date(tds[4].get_text(" ", strip=True))
-        deadline_date = roc_to_iso_date(tds[5].get_text(" ", strip=True))
-        budget_twd = _parse_amount(tds[6].get_text(" ", strip=True)) if len(tds) > 6 else None
+        tender_type = _cell_text(tds[3])
+        publish_date = roc_to_iso_date(_cell_text(tds[4]))
+        deadline_date = roc_to_iso_date(_cell_text(tds[5]))
+        budget_twd = _parse_amount(_cell_text(tds[6])) if len(tds) > 6 else None
         tender_id = f"{job_number}-{publish_date}" if job_number else f"{org_name}-{title}-{publish_date}"
 
         rows.append(

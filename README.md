@@ -230,12 +230,12 @@ gcloud scheduler jobs create http scraper-daily \
 
 - **SSRF**：只允許 http/https；DNS 解析結果與實際連線的對端 IP 都必須是公開位址（含 IPv6 內嵌 IPv4、NAT64、6to4）；每次轉址重新檢查；`--allow-private` 才會關閉。
 - **轉址與機密**：跨 origin 轉址不轉送 `Authorization`／`Cookie` 等自訂標頭；帶自訂標頭的請求不讀寫快取；錯誤訊息與日誌會遮蔽 URL 的帳密與查詢字串（`?token=…` 會顯示為 `?…`）。
-- **資源上限**：回應大小上限（含 gzip 解壓後）、單次回應總時限（`total_timeout`，預設 60 秒，防慢速滴灌）、`Crawl-delay` 最多採用 60 秒、HTML 解析上限 2MB。
-- **robots.txt**：路徑正規化後再比對（`/a/../admin`、`//admin` 不能繞過）；取得失敗時保守禁止；`DynamicFetcher` 預設遵守 robots（未提供 client 時自動建立）。
+- **資源上限**：回應大小上限（含 gzip 解壓後）、單次回應「本文階段」總時限（`total_timeout`，預設 60 秒，防慢速滴灌；回應標頭階段的滴灌只受 `timeout` 約束，實測可拖得更久）、`Crawl-delay` 最多採用 60 秒、HTML 解析上限 2MB（未閉合的表格儲存格不會造成二次方成本）、iXBRL `scale` 超出 ±30 視為壞值、分頁預設最多 1000 頁且 `paginate_next_link` 預設拒絕跨網站的下一頁連結；內網模式（`--allow-private`）抓的快取不會被一般模式讀到。
+- **robots.txt**：依 RFC 9309 比對（支援 `*`／`$` 萬用字元、最長規則優先、略過 BOM）；路徑正規化後再比對（`/a/../admin`、`//admin` 不能繞過）；取得失敗時保守禁止；`DynamicFetcher` 預設遵守 robots（未提供 client 時自動建立）。
 - **匯出**：CSV／Excel 中以 `= + - @` 等開頭的文字不會被當成公式（CSV 加前綴 `'`，Excel 存成文字；表頭同樣處理，增量回讀不會疊加前綴）；Google Sheets 使用 `RAW` 寫入。
-- **輸入格式**：JSON 型別不符時以友善錯誤結束（不噴 traceback）；XML 外部實體與實體膨脹會被拒絕。
+- **輸入格式**：JSON 型別不符、過深巢狀、損毀的 xlsx／CSV 以友善錯誤結束（不噴 traceback）；`inf`／`nan` 數值視為空值；Excel 輸出會移除 XML 不允許的控制字元；XML 外部實體與實體膨脹會被拒絕。
 
-**沒做／沒測**：沒有第三方滲透測試；未對任何真實網站、真實 Google Sheets 或真實 Chromium 測試（`DynamicFetcher` 僅以假物件驗證邏輯，Playwright 對 Service Worker 與導覽請求的實際行為上線前請對照官方文件）；經 HTTP proxy 時的對端檢查不適用；增量更新沒有跨程序鎖；本機快取目錄與輸出路徑視為可信（由使用者控制）。回報弱點請開 GitHub issue（勿附真實金鑰）。
+**沒做／沒測**：沒有第三方滲透測試；未對任何真實網站、真實 Google Sheets 或真實 Chromium 測試（`DynamicFetcher` 僅以假物件驗證邏輯，Playwright 對 Service Worker 與導覽請求的實際行為上線前請對照官方文件）；經 HTTP proxy 時的對端檢查不適用（偵測到 proxy 環境變數會記錄警告）；URL 路徑中的機密（如 `/bot<token>/`）不會被遮蔽，請勿把機密放在路徑；增量更新沒有跨程序鎖；本機快取目錄與輸出路徑視為可信（由使用者控制）。回報弱點請開 GitHub issue（勿附真實金鑰）。
 
 ## 常見問題與疑難排解
 
@@ -316,5 +316,5 @@ MIT License — Copyright (c) 2026 soymilk0211. See [LICENSE](LICENSE).
 
 ### Security
 
-Covered by `tests/test_security_*.py` (local fake servers only): SSRF guard that also verifies the actual peer IP at connect time (DNS rebinding) and IPv6-embedded IPv4; custom headers dropped on cross-origin redirects and never cached; URL secrets redacted from errors/logs; response size, total-time, Crawl-delay and HTML-size limits; robots.txt checked on normalized paths; CSV/Excel formula-injection neutralization; friendly errors on malformed JSON. Not done: no third-party penetration test, no real sites/Sheets/Chromium tested, peer-IP check does not apply behind an HTTP proxy, no cross-process locking.
+Covered by `tests/test_security_*.py` (local fake servers only): SSRF guard that also verifies the actual peer IP at connect time (DNS rebinding) and IPv6-embedded IPv4; custom headers dropped on cross-origin redirects and never cached; URL secrets redacted from errors/logs; response size, total-time, Crawl-delay and HTML-size limits; robots.txt matched per RFC 9309 (wildcards, longest match) on normalized paths; pagination capped at 1000 pages and same-origin by default; CSV/Excel formula-injection neutralization; friendly errors on malformed JSON. Not done: no third-party penetration test, no real sites/Sheets/Chromium tested, peer-IP check does not apply behind an HTTP proxy (a warning is logged), header-phase slow-dribble is bounded only by `timeout`, secrets inside URL paths are not redacted, no cross-process locking.
 

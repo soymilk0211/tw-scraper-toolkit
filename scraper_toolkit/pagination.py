@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 from typing import Callable, Iterator, Optional, Sequence, TypeVar
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 T = TypeVar("T")
+DEFAULT_MAX_PAGES = 1000  # 預設頁數上限，避免遠端無限產生下一頁；明確傳 max_pages=None 才不設限
 
 
 def paginate_page_number(
     fetch_page: Callable[[int], tuple[Sequence[T], bool]],
     *,
     start_page: int = 1,
-    max_pages: Optional[int] = None,
+    max_pages: Optional[int] = DEFAULT_MAX_PAGES,
 ) -> Iterator[T]:
     """Iterate items across numbered pages (1, 2, 3, ...).
 
@@ -37,12 +38,14 @@ def paginate_next_link(
     start_url: str,
     fetch_and_parse: Callable[[str], tuple[Sequence[T], Optional[str]]],
     *,
-    max_pages: Optional[int] = None,
+    max_pages: Optional[int] = DEFAULT_MAX_PAGES,
+    same_origin: bool = True,
 ) -> Iterator[T]:
     """Iterate items by following `next_url` links returned from each page.
 
     Relative `next_url` values are resolved against the current page URL.
     Cycles (revisiting an already seen URL) stop iteration automatically.
+    `same_origin=True`（預設）時，next 連結若指向其他網站會拋 ValueError，避免帶著授權標頭被導去第三方。
     """
     url: Optional[str] = start_url
     visited: set[str] = set()
@@ -55,13 +58,15 @@ def paginate_next_link(
         fetched += 1
         yield from items
         url = urljoin(url, next_url) if next_url else None
+        if url and same_origin and urlparse(url)[:2] != urlparse(start_url)[:2]:
+            raise ValueError("下一頁連結指向其他網站，已中止；確定要跟隨請傳 same_origin=False。")
 
 
 def paginate_cursor(
     fetch_page: Callable[[Optional[str]], tuple[Sequence[T], Optional[str]]],
     *,
     initial_cursor: Optional[str] = None,
-    max_pages: Optional[int] = None,
+    max_pages: Optional[int] = DEFAULT_MAX_PAGES,
 ) -> Iterator[T]:
     """Iterate items across cursor-paginated endpoints.
 

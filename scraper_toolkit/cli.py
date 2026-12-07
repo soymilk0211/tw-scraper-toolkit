@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import os
 import sys
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -125,7 +127,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return _fail(f"抓取失敗：{e}", "請確認網址可連線、未被 robots.txt 禁止；測試本機站台才需 --allow-private。")
     except FileNotFoundError as e:
         return _fail(f"找不到檔案：{e.filename}", "請檢查 --input 路徑（範例檔在 fixtures/）。")
-    except (ValueError, UnicodeDecodeError, ET.ParseError) as e:
+    except (ValueError, OverflowError, RecursionError, UnicodeDecodeError, ET.ParseError, csv.Error, zipfile.BadZipFile) as e:
         return _fail(f"輸入內容無法解析：{e}", "請確認檔案格式與 --input-type 相符。")
     except ImportError as e:
         return _fail(f"缺少套件：{e}", "請執行 pip install -r requirements.txt。")

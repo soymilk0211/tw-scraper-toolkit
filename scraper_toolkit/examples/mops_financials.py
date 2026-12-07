@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import xml.etree.ElementTree as ET
 from typing import Any
 
@@ -18,6 +19,7 @@ from scraper_toolkit.examples.pcc_tenders import roc_to_iso_date
 
 MOPS_STATEMENT_KEY = ("company_code", "fiscal_year", "quarter")
 MOPS_XBRL_KEY = ("company_code", "concept", "context_ref")
+MAX_SCALE = 30  # iXBRL scale 合理範圍遠小於此；過大會讓 10**scale 吃光 CPU／記憶體
 
 
 def _to_float(raw: Any) -> float | None:
@@ -27,9 +29,10 @@ def _to_float(raw: Any) -> float | None:
     if not text or text in ("--", "-", "N/A", "不適用"):
         return None
     try:
-        return float(text)
+        val = float(text)
     except ValueError:
         return None
+    return val if math.isfinite(val) else None  # inf／nan 視為壞值
 
 
 def _to_int(raw: Any) -> int | None:
@@ -117,8 +120,10 @@ def parse_ixbrl_facts(content: bytes | str, *, company_code: str = "") -> list[d
         unit_ref = elem.attrib.get("unitRef", "").strip()
         try:
             scale = int(elem.attrib.get("scale", "0").strip() or 0)
+            if abs(scale) > MAX_SCALE:
+                scale = None
         except ValueError:
-            scale = None  # 壞 scale：該筆數值留空，不讓整份解析失敗
+            scale = None  # 壞或離譜的 scale：該筆數值留空，不讓整份解析失敗
         sign = elem.attrib.get("sign", "").strip()
 
         raw_text = "".join(elem.itertext()).strip()
@@ -126,8 +131,10 @@ def parse_ixbrl_facts(content: bytes | str, *, company_code: str = "") -> list[d
         if numeric is not None and scale is None:
             numeric = None
         elif numeric is not None:
-            numeric = numeric * (10 ** scale)
-            if sign == "-":
+            numeric = numeric * (10.0 ** scale)
+            if not math.isfinite(numeric):
+                numeric = None
+            elif sign == "-":
                 numeric = -abs(numeric)
 
         ctx = contexts.get(context_ref, {})
